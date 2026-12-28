@@ -3,6 +3,8 @@
 
 import { useState, useEffect } from "react";
 import { supabase } from "../lib/supabase";
+import { useRouter } from "next/navigation";
+
 
 export default function Home() {
   const [roomCode, setRoomCode] = useState("");
@@ -12,6 +14,7 @@ export default function Home() {
   const [playerCount, setPlayerCount] = useState(1);
   const [error, setError] = useState("");
 
+  const router = useRouter();
   async function createRoom() {
     setLoading(true);
     setError("");
@@ -61,6 +64,9 @@ export default function Home() {
       },
       (payload) => {
         setPlayerCount(payload.new.player_count);
+        if (payload.new.player_count === 2) {
+          router.push("/game");
+        }
       }
     )
     .subscribe();
@@ -92,6 +98,7 @@ export default function Home() {
 
   if (data === true) {
     setJoinMessage("Successfully joined the room!");
+    router.push("/game");
   } else {
     setError("Room not found or already full.");
   }
