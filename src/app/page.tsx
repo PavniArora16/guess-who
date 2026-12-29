@@ -5,103 +5,149 @@ import { useState, useEffect } from "react";
 import { supabase } from "../lib/supabase";
 import { useRouter } from "next/navigation";
 
-
 export default function Home() {
   const [roomCode, setRoomCode] = useState("");
   const [createdCode, setCreatedCode] = useState("");
   const [loading, setLoading] = useState(false);
-  const [joinMessage, setJoinMessage] = useState("");
   const [playerCount, setPlayerCount] = useState(1);
   const [error, setError] = useState("");
+  const [playerName, setPlayerName] = useState("");
 
   const router = useRouter();
+
+  async function getGuestUserId() {
+    const { data: sessionData } =
+      await supabase.auth.getSession();
+
+    if (sessionData.session) {
+      return sessionData.session.user.id;
+    }
+
+    const { data, error } =
+      await supabase.auth.signInAnonymously();
+
+    if (error) throw error;
+
+    return data.user.id;
+  }
+
   async function createRoom() {
-    setLoading(true);
     setError("");
-    setCreatedCode("");
 
-    const characters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-    const randomValues = crypto.getRandomValues(
-      new Uint8Array(6)
-    );
-
-    const code = Array.from(randomValues)
-      .map((value) => characters[value % characters.length])
-      .join("");
-
-    const { data, error } = await supabase
-      .from("game_rooms")
-      .insert({
-        room_code: code,
-        status: "waiting",
-        player_count: 1,
-      })
-      .select("room_code")
-      .single();
-
-    setLoading(false);
-
-    if (error) {
-      setError(error.message);
+    if (!playerName.trim()) {
+      setError("Please enter your name first.");
       return;
     }
 
-    setCreatedCode(data.room_code);
+    setLoading(true);
+    setCreatedCode("");
+
+    try {
+      const userId = await getGuestUserId();
+
+      const characters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+      const randomValues = crypto.getRandomValues(
+        new Uint8Array(6)
+      );
+
+      const code = Array.from(randomValues)
+        .map((value) => characters[value % characters.length])
+        .join("");
+
+      const { data, error } = await supabase
+        .from("game_rooms")
+        .insert({
+          room_code: code,
+          status: "waiting",
+          player_count: 1,
+          player_a_name: playerName.trim(),
+          player_a_id: userId,
+        })
+        .select("room_code")
+        .single();
+
+      if (error) throw error;
+
+      setCreatedCode(data.room_code);
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Something went wrong."
+      );
+    } finally {
+      setLoading(false);
+    }
   }
 
-    useEffect(() => {
-  if (!createdCode) return;
+  useEffect(() => {
+    if (!createdCode) return;
 
-  const channel = supabase
-    .channel(`room-${createdCode}`)
-    .on(
-      "postgres_changes",
-      {
-        event: "UPDATE",
-        schema: "public",
-        table: "game_rooms",
-        filter: `room_code=eq.${createdCode}`,
-      },
-      (payload) => {
-        setPlayerCount(payload.new.player_count);
-        if (payload.new.player_count === 2) {
-          router.push("/game");
+    const channel = supabase
+      .channel(`room-${createdCode}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "game_rooms",
+          filter: `room_code=eq.${createdCode}`,
+        },
+        (payload) => {
+          setPlayerCount(payload.new.player_count);
+
+          if (payload.new.player_count === 2) {
+            router.push(`/game?room=${createdCode}`);
+          }
         }
-      }
-    )
-    .subscribe();
+      )
+      .subscribe();
 
-  return () => {
-    supabase.removeChannel(channel);
-  };
-}, [createdCode]);
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [createdCode, router]);
 
   async function joinRoom() {
-  setError("");
-  setJoinMessage("");
+    setError("");
 
-  if (roomCode.trim().length !== 6) {
-    setError("Please enter a valid 6-character room code.");
-    return;
-  }
+    if (!playerName.trim()) {
+      setError("Please enter your name first.");
+      return;
+    }
 
-  const { data, error } = await supabase.rpc(
-    "join_game_room",
-    { input_code: roomCode.trim() }
-  );
+    if (roomCode.trim().length !== 6) {
+      setError("Please enter a valid 6-character room code.");
+      return;
+    }
 
+    setLoading(true);
 
-  if (error) {
-    setError(error.message);
-    return;
-  }
+    try {
+      await getGuestUserId();
 
-  if (data === true) {
-    setJoinMessage("Successfully joined the room!");
-    router.push("/game");
-  } else {
-    setError("Room not found or already full.");
-  }
+      const { data, error } = await supabase.rpc(
+        "join_game_room",
+        {
+          input_code: roomCode.trim().toUpperCase(),
+          input_name: playerName.trim(),
+        }
+      );
+
+      if (error) throw error;
+
+      if (data === true) {
+        router.push(
+          `/game?room=${roomCode.trim().toUpperCase()}`
+        );
+      } else {
+        setError("Room not found or already full.");
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Something went wrong."
+      );
+    } finally {
+      setLoading(false);
+    }
   }
 
   return (
@@ -131,12 +177,20 @@ export default function Home() {
         </p>
 
         <div className="mt-12 flex w-full max-w-md flex-col gap-4">
+          <input
+            value={playerName}
+            onChange={(e) => setPlayerName(e.target.value)}
+            placeholder="Enter your name"
+            maxLength={20}
+            className="w-full rounded-xl border border-gray-300 bg-white px-4 py-4 outline-none focus:border-[#e56b52]"
+          />
+
           <button
             onClick={createRoom}
             disabled={loading}
             className="rounded-xl bg-[#e56b52] px-8 py-4 font-bold text-white shadow-lg hover:bg-[#cf5842] disabled:opacity-50"
           >
-            {loading ? "CREATING..." : "CREATE A ROOM"}
+            {loading ? "PLEASE WAIT..." : "CREATE A ROOM"}
           </button>
 
           <div className="flex gap-2">
@@ -146,37 +200,38 @@ export default function Home() {
                 setRoomCode(e.target.value.toUpperCase())
               }
               placeholder="Enter room code"
+              maxLength={6}
               className="min-w-0 flex-1 rounded-xl border border-gray-300 bg-white px-4 py-4 outline-none focus:border-[#e56b52]"
             />
 
             <button
               onClick={joinRoom}
-              className="rounded-xl bg-[#252525] px-6 font-bold text-white"
+              disabled={loading}
+              className="rounded-xl bg-[#252525] px-6 font-bold text-white disabled:opacity-50"
             >
               JOIN
             </button>
           </div>
-
-          {joinMessage && (
-                <p className="text-sm text-green-600">
-                  {joinMessage}
-                </p>
-              )}
 
           {createdCode && (
             <div className="mt-4 rounded-xl bg-white p-6 shadow-md">
               <p className="text-sm text-gray-500">
                 YOUR ROOM HAS BEEN CREATED!
               </p>
+
               <p className="mt-2 text-4xl font-black tracking-widest text-[#e56b52]">
                 {createdCode}
               </p>
+
               <p className="mt-2 text-sm text-gray-500">
                 Share this code with your friend.
               </p>
-              <p className="mt-4 font-semibold"> 
-                {playerCount === 1 ? "Waiting for player 2...": "Both players have joined! 🎉"}
-                </p>
+
+              <p className="mt-4 font-semibold">
+                {playerCount === 1
+                  ? "Waiting for player 2..."
+                  : "Both players have joined! 🎉"}
+              </p>
             </div>
           )}
 
