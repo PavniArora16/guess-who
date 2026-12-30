@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useState, useEffect } from "react";
@@ -19,6 +18,47 @@ const celebrities = [
   { id: 12, name: "Cristiano Ronaldo", image: "celebrities/Cristiano_Ronaldo.png" },
 ];
 
+const questionCategories = [
+  {
+    category: "Nationality",
+    questions: [
+      "Is your celebrity Indian?",
+      "Is your celebrity American?",
+      "Is your celebrity from another country?",
+    ],
+  },
+  {
+    category: "Profession",
+    questions: [
+      "Is your celebrity an actor?",
+      "Is your celebrity a singer?",
+      "Is your celebrity an athlete?",
+      "Is your celebrity an entrepreneur?",
+    ],
+  },
+  {
+    category: "Fame & Achievements",
+    questions: [
+      "Is your celebrity known internationally?",
+      "Has your celebrity won a major award?",
+      "Is your celebrity primarily known for entertainment?",
+    ],
+  },
+];
+
+type GameQuestion = {
+  id: string;
+  asked_by: string;
+  question_text: string;
+  answer: string | null;
+  turn_number: number;
+};
+
+type GameState = {
+  current_turn_player_id: string | null;
+  questions: GameQuestion[];
+};
+
 export default function Game() {
   const [roomCode, setRoomCode] = useState("");
   const [selectedCelebrity, setSelectedCelebrity] = useState<number | null>(null);
@@ -29,6 +69,11 @@ export default function Game() {
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(false);
   const [initialLoading, setInitialLoading] = useState(true);
+
+  const [userId, setUserId] = useState("");
+  const [gameState, setGameState] = useState<GameState | null>(null);
+  const [customQuestion, setCustomQuestion] = useState("");
+  const [questionLoading, setQuestionLoading] = useState(false);
 
   useEffect(() => {
     const code = new URLSearchParams(window.location.search).get("room");
@@ -57,6 +102,8 @@ export default function Game() {
         setInitialLoading(false);
         return;
       }
+
+      setUserId(userData.user.id);
 
       const { data: room, error: roomError } = await supabase
         .from("game_rooms")
@@ -118,7 +165,7 @@ export default function Game() {
       );
 
       if (!error) {
-        setSelectionCount(data);
+        setSelectionCount(data ?? 0);
       }
     }
 
@@ -128,6 +175,29 @@ export default function Game() {
 
     return () => clearInterval(interval);
   }, [roomCode, submitted]);
+
+
+  const gameStarted = selectionCount === 2;
+  // Load and refresh the question history and current turn.
+  useEffect(() => {
+    if (!roomCode || !gameStarted) return;
+
+    async function loadGameState() {
+      const { data, error } = await supabase.rpc("get_game_state", {
+        input_code: roomCode,
+      });
+
+      if (!error && data) {
+        setGameState(data as GameState);
+      }
+    }
+
+    loadGameState();
+
+    const interval = setInterval(loadGameState, 2000);
+
+    return () => clearInterval(interval);
+  }, [roomCode, gameStarted]);
 
   async function confirmSelection() {
     if (selectedCelebrity === null) {
@@ -165,9 +235,64 @@ export default function Game() {
     );
   }
 
+  async function askQuestion(question: string) {
+    if (!question.trim()) return;
+
+    setQuestionLoading(true);
+    setError("");
+
+    const { error } = await supabase.rpc("ask_game_question", {
+      input_code: roomCode,
+      input_question: question.trim(),
+    });
+
+    setQuestionLoading(false);
+
+    if (error) {
+      setError(error.message);
+      return;
+    }
+
+    setCustomQuestion("");
+  }
+
+  async function answerQuestion(
+    questionId: string,
+    answer: "Yes" | "No"
+  ) {
+    setQuestionLoading(true);
+    setError("");
+
+    const { error } = await supabase.rpc("answer_game_question", {
+      input_code: roomCode,
+      input_question_id: questionId,
+      input_answer: answer,
+    });
+
+    setQuestionLoading(false);
+
+    if (error) {
+      setError(error.message);
+    }
+  }
+
   const selectedName = celebrities.find(
     (celebrity) => celebrity.id === selectedCelebrity
   )?.name;
+
+  
+
+  const questions = gameState?.questions ?? [];
+
+  const pendingQuestion =
+    questions.find((question) => question.answer === null) ?? null;
+
+  const isMyTurn =
+    gameState?.current_turn_player_id === userId;
+
+  const canAnswer =
+    pendingQuestion !== null &&
+    pendingQuestion.asked_by !== userId;
 
   if (initialLoading) {
     return (
@@ -224,21 +349,24 @@ export default function Game() {
             </p>
           </div>
 
-          <p className="mt-6 text-gray-600">
-            Waiting for {opponentName} to choose...
-          </p>
+          {!gameStarted ? (
+            <>
+              <p className="mt-6 text-gray-600">
+                Waiting for {opponentName} to choose...
+              </p>
 
-          <p className="mt-2 font-bold text-[#e56b52]">
-            {selectionCount}/2 players have selected.
-          </p>
-
-          {selectionCount === 2 && (
-            <div className="mt-5 rounded-xl bg-white p-5 shadow">
-              <h3 className="text-xl font-bold">
+              <p className="mt-2 font-bold text-[#e56b52]">
+                {selectionCount}/2 players have selected.
+              </p>
+            </>
+          ) : (
+            <div className="mt-6 rounded-xl bg-white p-5 shadow">
+              <h2 className="text-2xl font-black">
                 Both players are ready! 🎉
-              </h3>
+              </h2>
+
               <p className="mt-2 text-gray-600">
-                Secret selections are complete.
+                Guess the celebrity your opponent selected for you!
               </p>
             </div>
           )}
@@ -261,7 +389,7 @@ export default function Game() {
                 <img
                   src={celebrity.image}
                   alt={celebrity.name}
-                  className="h-full w-full object-cover object-center"
+                  className="h-40 w-full object-cover object-center"
                 />
 
                 <p className="p-3 font-bold">{celebrity.name}</p>
@@ -276,6 +404,204 @@ export default function Game() {
           >
             {loading ? "SAVING..." : "CONFIRM MY CELEBRITY"}
           </button>
+        </>
+      )}
+
+      {gameStarted && (
+        <>
+          {/* QUESTIONS SECTION */}
+          <section className="mt-8 rounded-xl bg-white p-6 shadow-md">
+            <h2 className="text-2xl font-black">
+              Questions & Answers
+            </h2>
+
+            {!gameState ? (
+              <p className="mt-4 text-gray-500">
+                Loading questions...
+              </p>
+            ) : (
+              <>
+                <div className="mt-4 rounded-lg bg-[#f8f5ef] p-4">
+                  {pendingQuestion ? (
+                    <>
+                      <p className="font-bold text-[#e56b52]">
+                        {canAnswer
+                          ? `${opponentName} asked you:`
+                          : "Waiting for your opponent to answer:"}
+                      </p>
+
+                      <p className="mt-2 text-lg font-semibold">
+                        {pendingQuestion.question_text}
+                      </p>
+
+                      {canAnswer && (
+                        <div className="mt-4 flex gap-3">
+                          <button
+                            onClick={() =>
+                              answerQuestion(pendingQuestion.id, "Yes")
+                            }
+                            disabled={questionLoading}
+                            className="rounded-lg bg-green-600 px-6 py-3 font-bold text-white disabled:opacity-50"
+                          >
+                            YES
+                          </button>
+
+                          <button
+                            onClick={() =>
+                              answerQuestion(pendingQuestion.id, "No")
+                            }
+                            disabled={questionLoading}
+                            className="rounded-lg bg-red-500 px-6 py-3 font-bold text-white disabled:opacity-50"
+                          >
+                            NO
+                          </button>
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <p className="font-bold text-[#e56b52]">
+                      {isMyTurn
+                        ? "It's your turn to ask a question!"
+                        : `Waiting for ${opponentName} to ask a question...`}
+                    </p>
+                  )}
+                </div>
+
+                {isMyTurn && !pendingQuestion && (
+                  <div className="mt-6">
+                    <h3 className="text-lg font-bold">
+                      Choose a question
+                    </h3>
+
+                    {questionCategories.map((category) => (
+                      <div key={category.category} className="mt-5">
+                        <h4 className="mb-2 font-bold text-[#e56b52]">
+                          {category.category}
+                        </h4>
+
+                        <div className="flex flex-wrap gap-2">
+                          {category.questions.map((question) => (
+                            <button
+                              key={question}
+                              onClick={() => askQuestion(question)}
+                              disabled={questionLoading}
+                              className="rounded-lg border border-gray-300 px-3 py-2 text-left text-sm transition hover:border-[#e56b52] hover:bg-[#fff5f1] disabled:opacity-50"
+                            >
+                              {question}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+
+                    <div className="mt-6">
+                      <h3 className="font-bold">
+                        Or ask your own question
+                      </h3>
+
+                      <textarea
+                        value={customQuestion}
+                        onChange={(e) => setCustomQuestion(e.target.value)}
+                        placeholder="Type your question here..."
+                        maxLength={250}
+                        className="mt-2 w-full rounded-lg border border-gray-300 p-3 outline-none focus:border-[#e56b52]"
+                        rows={3}
+                      />
+
+                      <button
+                        onClick={() => askQuestion(customQuestion)}
+                        disabled={
+                          questionLoading || !customQuestion.trim()
+                        }
+                        className="mt-3 rounded-lg bg-[#e56b52] px-6 py-3 font-bold text-white disabled:opacity-50"
+                      >
+                        {questionLoading ? "SENDING..." : "ASK QUESTION"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            {/* QUESTION HISTORY */}
+            <div className="mt-8 border-t border-gray-200 pt-5">
+              <h3 className="text-lg font-bold">
+                Question History
+              </h3>
+
+              {questions.length === 0 ? (
+                <p className="mt-3 text-sm text-gray-500">
+                  No questions asked yet.
+                </p>
+              ) : (
+                <div className="mt-4 space-y-3">
+                  {questions.map((question) => (
+                    <div
+                      key={question.id}
+                      className="rounded-lg bg-[#f8f5ef] p-4"
+                    >
+                      <p className="text-xs font-semibold text-gray-500">
+                        QUESTION {question.turn_number}
+                        {" · "}
+                        {question.asked_by === userId
+                          ? "YOU ASKED"
+                          : `${opponentName.toUpperCase()} ASKED`}
+                      </p>
+
+                      <p className="mt-2 font-semibold">
+                        {question.question_text}
+                      </p>
+
+                      <p className="mt-2 font-bold text-[#e56b52]">
+                        {question.answer ?? "Awaiting answer..."}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          </section>
+
+          {/* GUESS WHO BOARD */}
+          <h2 className="mt-8 text-2xl font-bold">
+            Your Guess Who Board
+          </h2>
+
+          <p className="mt-2 text-gray-600">
+            Click on a celebrity to eliminate them. Click again to bring them back.
+          </p>
+
+          <p className="mt-3 font-bold text-[#e56b52]">
+            {eliminated.length} eliminated · {12 - eliminated.length} remaining
+          </p>
+
+          <div className="mt-6 grid grid-cols-2 gap-4 sm:grid-cols-2 md:grid-cols-6">
+            {celebrities.map((celebrity) => {
+              const isEliminated = eliminated.includes(celebrity.id);
+
+              return (
+                <button
+                  key={celebrity.id}
+                  onClick={() => toggleCelebrity(celebrity.id)}
+                  className={`overflow-hidden rounded-xl bg-white shadow-md transition ${
+                    isEliminated
+                      ? "opacity-30 grayscale"
+                      : "hover:-translate-y-1"
+                  }`}
+                >
+                  <img
+                    src={celebrity.image}
+                    alt={celebrity.name}
+                    className="h-40 w-full object-cover object-center"
+                  />
+
+                  <p className="p-3 font-bold">
+                    {celebrity.name}
+                  </p>
+                </button>
+              );
+            })}
+          </div>
         </>
       )}
 
